@@ -1,0 +1,393 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate project files
+        run: |
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "OneUiLauncher"
+          include(":app")
+          EOF_FILE
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.oneuilauncher"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.oneuilauncher"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+              <application
+                  android:label="One UI Launcher"
+                  android:theme="@style/Theme.Launcher">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:windowSoftInputMode="adjustPan">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Launcher" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowShowWallpaper">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+              </style>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/oneuilauncher
+          cat > app/src/main/java/com/example/oneuilauncher/MainActivity.kt <<'EOF_FILE'
+          package com.example.oneuilauncher
+
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import android.text.Editable
+          import android.text.TextUtils
+          import android.text.TextWatcher
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.inputmethod.EditorInfo
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextClock
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.view.ViewCompat
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.recyclerview.widget.GridLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+
+          class AppInfo(val label: String, val pkg: String, val cls: String, val icon: Drawable)
+
+          class MainActivity : AppCompatActivity() {
+
+              private var all: List<AppInfo> = emptyList()
+              private lateinit var appAdapter: AppAdapter
+              private lateinit var search: EditText
+              private lateinit var list: RecyclerView
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun pill(color: Int, radiusDp: Int) = GradientDrawable().apply {
+                  setColor(color)
+                  cornerRadius = dp(radiusDp).toFloat()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  WindowCompat.setDecorFitsSystemWindows(window, false)
+
+                  val match = ViewGroup.LayoutParams.MATCH_PARENT
+                  val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(16), 0, dp(16), 0)
+                  ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+                      val b = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                      v.setPadding(dp(16), b.top, dp(16), b.bottom)
+                      insets
+                  }
+
+                  // Clock + date (Samsung style, light font)
+                  val clock = TextClock(this)
+                  clock.format12Hour = "h:mm"
+                  clock.format24Hour = "HH:mm"
+                  clock.textSize = 72f
+                  clock.setTextColor(Color.WHITE)
+                  clock.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                  clock.gravity = Gravity.CENTER
+                  val clockLp = LinearLayout.LayoutParams(match, wrap)
+                  clockLp.topMargin = dp(32)
+                  root.addView(clock, clockLp)
+
+                  val date = TextClock(this)
+                  date.format12Hour = "EEEE, MMMM d"
+                  date.format24Hour = "EEEE, MMMM d"
+                  date.textSize = 16f
+                  date.setTextColor(Color.WHITE)
+                  date.gravity = Gravity.CENTER
+                  root.addView(date, LinearLayout.LayoutParams(match, wrap))
+
+                  // Search pill
+                  search = EditText(this)
+                  search.hint = "Search apps"
+                  search.setHintTextColor(Color.argb(180, 255, 255, 255))
+                  search.setTextColor(Color.WHITE)
+                  search.textSize = 15f
+                  search.isSingleLine = true
+                  search.imeOptions = EditorInfo.IME_ACTION_DONE
+                  search.background = pill(Color.argb(60, 255, 255, 255), 24)
+                  search.setPadding(dp(20), 0, dp(20), 0)
+                  val searchLp = LinearLayout.LayoutParams(match, dp(48))
+                  searchLp.topMargin = dp(24)
+                  searchLp.bottomMargin = dp(12)
+                  root.addView(search, searchLp)
+
+                  // App grid
+                  appAdapter = AppAdapter { launchApp(it) }
+                  list = RecyclerView(this)
+                  list.layoutManager = GridLayoutManager(this, 4)
+                  list.adapter = appAdapter
+                  list.clipToPadding = false
+                  list.overScrollMode = View.OVER_SCROLL_NEVER
+                  root.addView(list, LinearLayout.LayoutParams(match, 0, 1f))
+
+                  // Dock
+                  val dock = LinearLayout(this)
+                  dock.orientation = LinearLayout.HORIZONTAL
+                  dock.gravity = Gravity.CENTER_VERTICAL
+                  dock.background = pill(Color.argb(60, 255, 255, 255), 30)
+                  dock.setPadding(dp(8), dp(8), dp(8), dp(8))
+                  val dockIntents = listOf(
+                      Intent(Intent.ACTION_DIAL),
+                      Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
+                      Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")),
+                      Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                  )
+                  for (intent in dockIntents) {
+                      val iv = ImageView(this)
+                      val ri = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                      if (ri != null) {
+                          iv.setImageDrawable(ri.loadIcon(packageManager))
+                          iv.setOnClickListener {
+                              try { startActivity(intent) } catch (e: Exception) { }
+                          }
+                      } else {
+                          iv.visibility = View.INVISIBLE
+                      }
+                      dock.addView(iv, LinearLayout.LayoutParams(0, dp(56), 1f))
+                  }
+                  val dockLp = LinearLayout.LayoutParams(match, wrap)
+                  dockLp.topMargin = dp(8)
+                  dockLp.bottomMargin = dp(8)
+                  root.addView(dock, dockLp)
+
+                  setContentView(root)
+                  WindowCompat.getInsetsController(window, root).isAppearanceLightStatusBars = false
+
+                  search.addTextChangedListener(object : TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                      override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                      override fun afterTextChanged(s: Editable?) {
+                          applyFilter()
+                      }
+                  })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  loadApps()
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  search.setText("")
+                  search.clearFocus()
+                  list.scrollToPosition(0)
+              }
+
+              private fun applyFilter() {
+                  val q = search.text?.toString()?.trim().orEmpty()
+                  appAdapter.submit(
+                      if (q.isEmpty()) all else all.filter { it.label.contains(q, ignoreCase = true) }
+                  )
+              }
+
+              private fun loadApps() {
+                  Thread {
+                      val pm = packageManager
+                      val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      val apps = pm.queryIntentActivities(i, 0)
+                          .filter { it.activityInfo.packageName != packageName }
+                          .map {
+                              AppInfo(
+                                  it.loadLabel(pm).toString(),
+                                  it.activityInfo.packageName,
+                                  it.activityInfo.name,
+                                  it.loadIcon(pm)
+                              )
+                          }
+                          .sortedBy { it.label.lowercase() }
+                      runOnUiThread {
+                          all = apps
+                          applyFilter()
+                      }
+                  }.start()
+              }
+
+              private fun launchApp(a: AppInfo) {
+                  val i = Intent(Intent.ACTION_MAIN)
+                      .addCategory(Intent.CATEGORY_LAUNCHER)
+                      .setClassName(a.pkg, a.cls)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                  try { startActivity(i) } catch (e: Exception) { }
+              }
+          }
+
+          class AppAdapter(private val onClick: (AppInfo) -> Unit) :
+              RecyclerView.Adapter<AppAdapter.VH>() {
+
+              private var items: List<AppInfo> = emptyList()
+
+              fun submit(l: List<AppInfo>) {
+                  items = l
+                  notifyDataSetChanged()
+              }
+
+              class VH(val box: LinearLayout, val icon: ImageView, val label: TextView) :
+                  RecyclerView.ViewHolder(box)
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                  val ctx = parent.context
+                  val d = ctx.resources.displayMetrics.density
+
+                  val box = LinearLayout(ctx)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.gravity = Gravity.CENTER_HORIZONTAL
+                  box.setPadding(0, (10 * d).toInt(), 0, (10 * d).toInt())
+                  box.layoutParams = RecyclerView.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.WRAP_CONTENT
+                  )
+
+                  val icon = ImageView(ctx)
+                  box.addView(icon, LinearLayout.LayoutParams((52 * d).toInt(), (52 * d).toInt()))
+
+                  val label = TextView(ctx)
+                  label.textSize = 11f
+                  label.setTextColor(Color.WHITE)
+                  label.maxLines = 1
+                  label.ellipsize = TextUtils.TruncateAt.END
+                  label.gravity = Gravity.CENTER
+                  label.setShadowLayer(3f, 0f, 1f, Color.argb(150, 0, 0, 0))
+                  val lp = LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.WRAP_CONTENT
+                  )
+                  lp.topMargin = (6 * d).toInt()
+                  box.addView(label, lp)
+
+                  return VH(box, icon, label)
+              }
+
+              override fun getItemCount() = items.size
+
+              override fun onBindViewHolder(h: VH, position: Int) {
+                  val a = items[position]
+                  h.icon.setImageDrawable(a.icon)
+                  h.label.text = a.label
+                  h.box.setOnClickListener { onClick(a) }
+              }
+          }
+          EOF_FILE
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneUiLauncher-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
